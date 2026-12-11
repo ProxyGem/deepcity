@@ -280,6 +280,20 @@ io.on("connection", (socket) => {
     emitLobbyList();
   });
 
+  socket.on("vehicle:request-eject", (payload = {}) => {
+    const membership = getMembership(socket);
+    if (!membership) return sendError(socket, "Ты не находишься в лобби.");
+    const targetId = String(payload.targetId ?? "");
+    const target = membership.lobby.players.get(targetId);
+    if (!target || target.id === membership.player.id || !target.inVehicle) {
+      return sendError(socket, "Водитель не найден или уже вышел из машины.");
+    }
+    // The target client performs the actual local vehicle exit; it remains authoritative
+    // for its vehicle physics and then broadcasts its updated on-foot state.
+    io.to(target.id).emit("game:vehicle-eject", { requestedBy: membership.player.id });
+    socket.emit("vehicle:eject-requested", { targetId });
+  });
+
   socket.on("player:position", (payload = {}) => {
     const membership = getMembership(socket);
     if (!membership) return;
