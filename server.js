@@ -1,28 +1,17 @@
 import express from "express";
 import http from "node:http";
-import cors from "cors";
 import { Server } from "socket.io";
 import { randomBytes, randomInt } from "node:crypto";
 
 const PORT = Number(process.env.PORT || 10000);
-const CLIENT_ORIGIN = (process.env.CLIENT_ORIGIN || "*")
-  .split(",").map((v) => v.trim()).filter(Boolean);
-
 const app = express();
-app.use(cors({
-  origin(origin, callback) {
-    if (!origin || CLIENT_ORIGIN.includes("*") || CLIENT_ORIGIN.includes(origin)) {
-      return callback(null, true);
-    }
-    callback(new Error("Origin is not allowed by CORS"));
-  }
-}));
 app.use(express.json({ limit: "64kb" }));
 
 const server = http.createServer(app);
 const io = new Server(server, {
+  // Игра подключается напрямую; список CLIENT_ORIGIN не требуется.
   cors: {
-    origin: CLIENT_ORIGIN.includes("*") ? "*" : CLIENT_ORIGIN,
+    origin: "*",
     methods: ["GET", "POST"]
   },
   transports: ["websocket", "polling"]
