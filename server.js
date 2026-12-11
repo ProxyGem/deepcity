@@ -51,7 +51,10 @@ function publicPlayer(player) {
     sessionSeconds: Math.max(0, Math.floor((now() - player.joinedAt) / 1000)),
     position: player.position,
     rotation: player.rotation,
-    inVehicle: player.inVehicle
+    inVehicle: player.inVehicle,
+    vehicleId: player.vehicleId || null,
+    moving: Boolean(player.moving),
+    isAdmin: Boolean(player.isOwner || player.admin)
   };
 }
 
@@ -77,8 +80,8 @@ function getMembership(socket) {
 }
 
 function canUseAdmin(lobby, player) {
-  if (player.isOwner) return lobby.ownerAdminEnabled;
-  return lobby.adminForAll;
+  if (player.isOwner) return lobby.ownerAdminEnabled || lobby.adminForAll;
+  return lobby.adminForAll || lobby.adminIds.has(player.id);
 }
 
 function leaveLobby(socket) {
@@ -101,6 +104,7 @@ function leaveLobby(socket) {
       lobby.ownerSocketId = nextOwner.id;
       lobby.ownerAdminEnabled = false;
       lobby.adminForAll = false;
+      lobby.adminIds.clear();
       io.to(lobby.id).emit("lobby:owner-changed", {
         ownerId: nextOwner.id,
         nickname: nextOwner.nickname
@@ -184,7 +188,9 @@ io.on("connection", (socket) => {
       players: new Map(),
       ownerSocketId: socket.id,
       ownerAdminEnabled: false,
-      adminForAll: false
+      adminForAll: false,
+      adminIds: new Set(),
+      trafficOverrides: new Map()
     };
     lobbies.set(id, lobby);
 
@@ -196,6 +202,9 @@ io.on("connection", (socket) => {
       position: { x: 0, y: 0, z: 0 },
       rotation: { x: 0, y: 0, z: 0 },
       inVehicle: false,
+      vehicleId: null,
+      moving: false,
+      admin: false,
       lastPositionUpdate: 0
     };
     lobby.players.set(socket.id, player);
@@ -205,7 +214,8 @@ io.on("connection", (socket) => {
     socket.emit("lobby:joined", {
       lobby: publicLobby(lobby),
       self: publicPlayer(player),
-      isOwner: true
+      isOwner: true,
+      adminSettings: { ownerEnabled: lobby.ownerAdminEnabled, allEnabled: lobby.adminForAll }
     });
     emitPlayerList(lobby);
     emitLobbyList();
@@ -234,6 +244,9 @@ io.on("connection", (socket) => {
       position: { x: 0, y: 0, z: 0 },
       rotation: { x: 0, y: 0, z: 0 },
       inVehicle: false,
+      vehicleId: null,
+      moving: false,
+      admin: false,
       lastPositionUpdate: 0
     };
     lobby.players.set(socket.id, player);
@@ -243,7 +256,8 @@ io.on("connection", (socket) => {
     socket.emit("lobby:joined", {
       lobby: publicLobby(lobby),
       self: publicPlayer(player),
-      isOwner: false
+      isOwner: false,
+      adminSettings: { ownerEnabled: lobby.ownerAdminEnabled, allEnabled: lobby.adminForAll }
     });
     emitPlayerList(lobby);
     emitLobbyList();
@@ -279,14 +293,46 @@ io.on("connection", (socket) => {
     player.position = position;
     player.rotation = rotation;
     player.inVehicle = Boolean(payload.inVehicle);
+    player.vehicleId = cleanText(payload.vehicleId, 120) || null;
+    player.moving = Boolean(payload.moving);
     player.lastPositionUpdate = now();
 
     socket.to(lobby.id).volatile.emit("player:moved", {
       id: player.id,
       position,
       rotation,
-      inVehicle: player.inVehicle
+      inVehicle: player.inVehicle,
+      vehicleId: player.vehicleId,
+      moving: player.moving,
+      isAdmin: Boolean(player.isOwner || player.admin)
     });
+  });
+
+  socket.on("player:collision-check", () => {
+    const membership = getMembership(socket);
+    if (!membership || !membership.player.inVehicle) return;
+    const { lobby, player } = membership;
+    if (now() - (player.lastCollisionAt || 0) < 220) return;
+    player.lastCollisionAt = now();
+    for (const other of lobby.players.values()) {
+      if (other.id === player.id || other.inVehicle) continue;
+      const dx = other.position.x - player.position.x;
+      const dz = other.position.z - player.position.z;
+      const distance = Math.hypot(dx, dz);
+      if (distance > 0.34) continue;
+      const length = Math.max(distance, 0.001);
+      io.to(other.id).emit("game:player-knockback", {
+        x: dx / length, z: dz / length, strength: 0.22
+      });
+    }
+  });
+
+  socket.on("vehicle:request-eject", (payload = {}) => {
+    const membership = getMembership(socket);
+    if (!membership) return;
+    const target = membership.lobby.players.get(String(payload.targetId || ""));
+    if (!target || target.id === socket.id || !target.inVehicle) return;
+    io.to(target.id).emit("game:vehicle-eject", { requesterId: socket.id });
   });
 
   socket.on("players:list:request", () => {
@@ -298,36 +344,34 @@ io.on("connection", (socket) => {
     const membership = getMembership(socket);
     if (!membership) return sendError(socket, "Ты не находишься в лобби.");
     const { lobby, player } = membership;
-    if (!canUseAdmin(lobby, player)) {
-      return sendError(socket, "Админ-панель выключена или у тебя нет прав.");
-    }
+    if (!canUseAdmin(lobby, player)) return sendError(socket, "Админ-панель выключена или у тебя нет прав.");
 
     const allowed = new Set([
-      "teleport", "bring", "kick", "kill", "respawn",
-      "fly", "noclip", "reload", "resetall", "spawnNPC",
-      "spawnVehicle", "traffic:update"
+      "teleport", "bring", "kick", "kill", "respawn", "fly", "noclip",
+      "reload", "resetall", "spawnNPC", "spawnVehicle", "traffic:update", "addadmin"
     ]);
     const command = String(payload.command ?? "");
     if (!allowed.has(command)) return sendError(socket, "Неизвестная админ-команда.");
-
     const targetId = String(payload.targetId ?? "");
     const target = targetId ? lobby.players.get(targetId) : null;
-
-    if (["teleport", "bring", "kick", "kill", "respawn"].includes(command) && !target) {
+    if (["teleport", "bring", "kick", "kill", "respawn", "addadmin"].includes(command) && !target)
       return sendError(socket, "Игрок-цель не найден.");
-    }
-    if (command === "kick" && target?.isOwner) {
-      return sendError(socket, "Нельзя исключить владельца лобби.");
-    }
-
+    if (command === "kick" && target?.isOwner) return sendError(socket, "Нельзя исключить владельца лобби.");
     const data = payload.data && typeof payload.data === "object" ? payload.data : {};
-    const event = {
-      command,
-      from: { id: player.id, nickname: player.nickname },
-      targetId: target?.id ?? null,
-      data
-    };
 
+    if (command === "addadmin") {
+      if (!player.isOwner) return sendError(socket, "Выдавать админку может только создатель лобби.");
+      if (target.isOwner) return sendError(socket, "Создатель уже имеет права администратора.");
+      target.admin = true;
+      lobby.adminIds.add(target.id);
+      io.to(target.id).emit("game:admin-command", { command, from: { id: player.id, nickname: player.nickname }, targetId: target.id, data: {} });
+      emitPlayerList(lobby);
+      socket.emit("admin:command:accepted", { command, targetId: target.id });
+      return;
+    }
+
+    const event = { command, from: { id: player.id, nickname: player.nickname },
+      targetId: target?.id ?? null, data };
     if (command === "kick") {
       io.to(target.id).emit("game:admin-command", event);
       const targetSocket = io.sockets.sockets.get(target.id);
@@ -337,19 +381,19 @@ io.on("connection", (socket) => {
       }
       return;
     }
-
-    // Game-specific effects (NPC/vehicle spawn, movement, WASTED screen, fly/noclip)
-    // are executed by the browser game after receiving this trusted server event.
-    if (target && ["kill", "respawn", "bring"].includes(command)) {
+    if (command === "teleport") {
+      socket.emit("game:admin-command", { ...event, data: { ...data, position: target.position } });
+    } else if (command === "bring") {
+      io.to(target.id).emit("game:admin-command", { ...event, data: { ...data, position: player.position } });
+    } else if (["kill", "respawn"].includes(command)) {
       io.to(target.id).emit("game:admin-command", event);
-    } else if (target && command === "teleport") {
+    } else if (["fly", "noclip", "reload", "resetall"].includes(command)) {
       socket.emit("game:admin-command", event);
     } else {
       io.to(lobby.id).emit("game:admin-command", event);
     }
     socket.emit("admin:command:accepted", { command, targetId: target?.id ?? null });
   });
-
   socket.on("disconnect", () => leaveLobby(socket));
 });
 
