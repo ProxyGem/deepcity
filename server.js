@@ -53,6 +53,9 @@ function publicPlayer(player) {
     rotation: player.rotation,
     inVehicle: player.inVehicle,
     vehicleId: player.vehicleId || null,
+    vehicleInstanceId: player.vehicleInstanceId || null,
+    vehicleRole: player.vehicleRole || null,
+    vehicleDriverId: player.vehicleDriverId || null,
     moving: Boolean(player.moving),
     isAdmin: Boolean(player.isOwner || player.admin)
   };
@@ -75,7 +78,10 @@ function emitWorldPlayers(lobby) {
     id: player.id,
     position: player.position,
     inVehicle: Boolean(player.inVehicle),
-    vehicleId: player.vehicleId || null
+    vehicleId: player.vehicleId || null,
+    vehicleInstanceId: player.vehicleInstanceId || null,
+    vehicleRole: player.vehicleRole || null,
+    vehicleDriverId: player.vehicleDriverId || null
   }));
   io.to(lobby.ownerSocketId).emit("world:players", players);
 }
@@ -218,6 +224,9 @@ io.on("connection", (socket) => {
       rotation: { x: 0, y: 0, z: 0 },
       inVehicle: false,
       vehicleId: null,
+      vehicleInstanceId: null,
+      vehicleRole: null,
+      vehicleDriverId: null,
       moving: false,
       admin: false,
       lastPositionUpdate: 0
@@ -261,6 +270,9 @@ io.on("connection", (socket) => {
       rotation: { x: 0, y: 0, z: 0 },
       inVehicle: false,
       vehicleId: null,
+      vehicleInstanceId: null,
+      vehicleRole: null,
+      vehicleDriverId: null,
       moving: false,
       admin: false,
       lastPositionUpdate: 0
@@ -366,6 +378,7 @@ io.on("connection", (socket) => {
     const { lobby, player } = membership;
     if (now() - player.lastPositionUpdate < POSITION_RATE_MS) return;
 
+    const wasDriverInVehicle = player.inVehicle && player.vehicleRole === "driver";
     const position = safeVector(payload.position);
     const rotation = safeVector(payload.rotation, Math.PI * 1000);
     if (!position || !rotation) return;
@@ -373,9 +386,48 @@ io.on("connection", (socket) => {
     player.position = position;
     player.rotation = rotation;
     player.inVehicle = Boolean(payload.inVehicle);
-    player.vehicleId = cleanText(payload.vehicleId, 120) || null;
+    player.vehicleId = player.inVehicle ? (cleanText(payload.vehicleId, 120) || null) : null;
+    player.vehicleInstanceId = player.inVehicle ? (cleanText(payload.vehicleInstanceId, 160) || null) : null;
+    const requestedRole = String(payload.vehicleRole || '');
+    player.vehicleRole = player.inVehicle && (requestedRole === 'driver' || requestedRole === 'passenger') ? requestedRole : null;
+    const requestedDriver = player.inVehicle ? String(payload.vehicleDriverId || '') : '';
+    player.vehicleDriverId = requestedDriver && lobby.players.has(requestedDriver) ? requestedDriver : (player.vehicleRole === 'driver' ? player.id : null);
+    // A passenger must reference a live driver who is currently marked as driving.
+    if (player.vehicleRole === 'passenger') {
+      const driver = lobby.players.get(player.vehicleDriverId);
+      if (!driver || !driver.inVehicle || driver.vehicleRole === 'passenger') {
+        player.inVehicle = false;
+        player.vehicleId = null;
+        player.vehicleInstanceId = null;
+        player.vehicleRole = null;
+        player.vehicleDriverId = null;
+      } else {
+        player.vehicleId = driver.vehicleId;
+        player.vehicleInstanceId = driver.vehicleInstanceId;
+        player.position = { ...driver.position };
+        player.rotation = { ...driver.rotation };
+      }
+    }
     player.moving = Boolean(payload.moving);
     player.lastPositionUpdate = now();
+
+    if (wasDriverInVehicle && !player.inVehicle) {
+      for (const passenger of lobby.players.values()) {
+        if (passenger.vehicleRole !== "passenger" || passenger.vehicleDriverId !== player.id) continue;
+        passenger.inVehicle = false;
+        passenger.vehicleId = null;
+        passenger.vehicleInstanceId = null;
+        passenger.vehicleRole = null;
+        passenger.vehicleDriverId = null;
+        passenger.position = { x: player.position.x + 0.06, y: player.position.y, z: player.position.z + 0.06 };
+        passenger.rotation = { ...player.rotation };
+        io.to(passenger.id).emit("player:moved", {
+          id: passenger.id, position: passenger.position, rotation: passenger.rotation,
+          inVehicle: false, vehicleId: null, vehicleInstanceId: null,
+          vehicleRole: null, vehicleDriverId: null, moving: false
+        });
+      }
+    }
 
     emitWorldPlayers(lobby);
     socket.to(lobby.id).emit("player:moved", {
@@ -384,6 +436,9 @@ io.on("connection", (socket) => {
       rotation,
       inVehicle: player.inVehicle,
       vehicleId: player.vehicleId,
+      vehicleInstanceId: player.vehicleInstanceId,
+      vehicleRole: player.vehicleRole,
+      vehicleDriverId: player.vehicleDriverId,
       moving: player.moving,
       isAdmin: Boolean(player.isOwner || player.admin)
     });
