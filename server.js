@@ -109,6 +109,7 @@ function leaveLobby(socket) {
         ownerId: nextOwner.id,
         nickname: nextOwner.nickname
       });
+      io.to(nextOwner.id).emit("world:snapshot", lobby.worldSnapshot || { npcs: [], traffic: [] });
     }
     emitPlayerList(lobby);
   }
@@ -191,7 +192,7 @@ io.on("connection", (socket) => {
       adminForAll: false,
       adminIds: new Set(),
       trafficOverrides: new Map(),
-      worldSnapshot: { npcs: [] },
+      worldSnapshot: { npcs: [], traffic: [] },
       lastWorldPublishAt: 0
     };
     lobbies.set(id, lobby);
@@ -262,7 +263,7 @@ io.on("connection", (socket) => {
       adminSettings: { ownerEnabled: lobby.ownerAdminEnabled, allEnabled: lobby.adminForAll }
     });
     emitPlayerList(lobby);
-    socket.emit("world:snapshot", lobby.worldSnapshot || { npcs: [] });
+    socket.emit("world:snapshot", lobby.worldSnapshot || { npcs: [], traffic: [] });
     emitLobbyList();
     socket.to(lobby.id).emit("player:joined", publicPlayer(player));
   });
@@ -317,7 +318,30 @@ io.on("connection", (socket) => {
         dead: Boolean(npc.dead)
       });
     }
-    lobby.worldSnapshot = { npcs: cleanNpcs, updatedAt: now() };
+    const rawTraffic = Array.isArray(payload.traffic) ? payload.traffic.slice(0, 40) : [];
+    const cleanTraffic = [];
+    for (const vehicle of rawTraffic) {
+      const position = safeVector(vehicle?.position, 100000);
+      const id = typeof vehicle?.id === "string" ? vehicle.id.slice(0, 80) : "";
+      const definitionId = cleanText(vehicle?.definitionId, 100);
+      if (!id || !definitionId || !position) continue;
+      const yaw = Number(vehicle.yaw);
+      const speed = Number(vehicle.speed);
+      const paintColor = Number(vehicle.paintColor);
+      cleanTraffic.push({
+        id,
+        definitionId,
+        laneId: cleanText(vehicle.laneId, 100) || null,
+        position,
+        yaw: Number.isFinite(yaw) ? Math.max(-1000, Math.min(1000, yaw)) : 0,
+        speed: Number.isFinite(speed) ? Math.max(0, Math.min(100, speed)) : 0,
+        state: ["traffic", "crashed", "resisting", "player", "abandoned"].includes(vehicle.state) ? vehicle.state : "traffic",
+        paintColor: Number.isFinite(paintColor) ? Math.max(0, Math.min(0xffffff, Math.floor(paintColor))) : 0xffffff,
+        driverDefinitionId: cleanText(vehicle.driverDefinitionId, 100) || null,
+        passengerDefinitionId: cleanText(vehicle.passengerDefinitionId, 100) || null
+      });
+    }
+    lobby.worldSnapshot = { npcs: cleanNpcs, traffic: cleanTraffic, updatedAt: now() };
     lobby.lastWorldPublishAt = now();
     socket.to(lobby.id).volatile.emit("world:snapshot", lobby.worldSnapshot);
   });
