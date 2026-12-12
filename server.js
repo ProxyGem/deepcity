@@ -190,7 +190,9 @@ io.on("connection", (socket) => {
       ownerAdminEnabled: false,
       adminForAll: false,
       adminIds: new Set(),
-      trafficOverrides: new Map()
+      trafficOverrides: new Map(),
+      worldSnapshot: { npcs: [] },
+      lastWorldPublishAt: 0
     };
     lobbies.set(id, lobby);
 
@@ -260,6 +262,7 @@ io.on("connection", (socket) => {
       adminSettings: { ownerEnabled: lobby.ownerAdminEnabled, allEnabled: lobby.adminForAll }
     });
     emitPlayerList(lobby);
+    socket.emit("world:snapshot", lobby.worldSnapshot || { npcs: [] });
     emitLobbyList();
     socket.to(lobby.id).emit("player:joined", publicPlayer(player));
   });
@@ -292,6 +295,31 @@ io.on("connection", (socket) => {
     // for its vehicle physics and then broadcasts its updated on-foot state.
     io.to(target.id).emit("game:vehicle-eject", { requestedBy: membership.player.id });
     socket.emit("vehicle:eject-requested", { targetId });
+  });
+
+  socket.on("world:publish", (payload = {}) => {
+    const membership = getMembership(socket);
+    if (!membership) return;
+    const { lobby, player } = membership;
+    if (!player.isOwner) return;
+    if (now() - lobby.lastWorldPublishAt < 150) return;
+    const npcs = Array.isArray(payload.npcs) ? payload.npcs.slice(0, 80) : [];
+    const cleanNpcs = [];
+    for (const npc of npcs) {
+      const position = safeVector(npc?.position, 100000);
+      if (!position || typeof npc?.id !== "string") continue;
+      cleanNpcs.push({
+        id: npc.id.slice(0, 80),
+        definitionId: cleanText(npc.definitionId, 80) || null,
+        position,
+        yaw: Number.isFinite(Number(npc.yaw)) ? Number(npc.yaw) : 0,
+        animation: ["idle", "walk", "run"].includes(npc.animation) ? npc.animation : "idle",
+        dead: Boolean(npc.dead)
+      });
+    }
+    lobby.worldSnapshot = { npcs: cleanNpcs, updatedAt: now() };
+    lobby.lastWorldPublishAt = now();
+    socket.to(lobby.id).volatile.emit("world:snapshot", lobby.worldSnapshot);
   });
 
   socket.on("player:position", (payload = {}) => {
