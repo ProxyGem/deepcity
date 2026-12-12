@@ -77,7 +77,7 @@ function emitWorldPlayers(lobby) {
     inVehicle: Boolean(player.inVehicle),
     vehicleId: player.vehicleId || null
   }));
-  io.to(lobby.ownerSocketId).volatile.emit("world:players", players);
+  io.to(lobby.ownerSocketId).emit("world:players", players);
 }
 
 function getMembership(socket) {
@@ -332,7 +332,7 @@ io.on("connection", (socket) => {
         dead: Boolean(npc.dead)
       });
     }
-    const rawTraffic = Array.isArray(payload.traffic) ? payload.traffic.slice(0, 40) : [];
+    const rawTraffic = Array.isArray(payload.traffic) ? payload.traffic.slice(0, 100) : [];
     const cleanTraffic = [];
     for (const vehicle of rawTraffic) {
       const position = safeVector(vehicle?.position, 100000);
@@ -357,7 +357,7 @@ io.on("connection", (socket) => {
     }
     lobby.worldSnapshot = { npcs: cleanNpcs, traffic: cleanTraffic, updatedAt: now() };
     lobby.lastWorldPublishAt = now();
-    socket.to(lobby.id).volatile.emit("world:snapshot", lobby.worldSnapshot);
+    socket.to(lobby.id).emit("world:snapshot", lobby.worldSnapshot);
   });
 
   socket.on("player:position", (payload = {}) => {
@@ -378,7 +378,7 @@ io.on("connection", (socket) => {
     player.lastPositionUpdate = now();
 
     emitWorldPlayers(lobby);
-    socket.to(lobby.id).volatile.emit("player:moved", {
+    socket.to(lobby.id).emit("player:moved", {
       id: player.id,
       position,
       rotation,
