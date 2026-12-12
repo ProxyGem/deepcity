@@ -69,6 +69,17 @@ function emitPlayerList(lobby) {
   io.to(lobby.id).emit("players:list", [...lobby.players.values()].map(publicPlayer));
 }
 
+function emitWorldPlayers(lobby) {
+  if (!lobby?.ownerSocketId) return;
+  const players = [...lobby.players.values()].map(player => ({
+    id: player.id,
+    position: player.position,
+    inVehicle: Boolean(player.inVehicle),
+    vehicleId: player.vehicleId || null
+  }));
+  io.to(lobby.ownerSocketId).volatile.emit("world:players", players);
+}
+
 function getMembership(socket) {
   const lobbyId = socketToLobby.get(socket.id);
   if (!lobbyId) return null;
@@ -110,6 +121,7 @@ function leaveLobby(socket) {
         nickname: nextOwner.nickname
       });
       io.to(nextOwner.id).emit("world:snapshot", lobby.worldSnapshot || { npcs: [], traffic: [] });
+      emitWorldPlayers(lobby);
     }
     emitPlayerList(lobby);
   }
@@ -221,6 +233,7 @@ io.on("connection", (socket) => {
       adminSettings: { ownerEnabled: lobby.ownerAdminEnabled, allEnabled: lobby.adminForAll }
     });
     emitPlayerList(lobby);
+    emitWorldPlayers(lobby);
     emitLobbyList();
   });
 
@@ -263,6 +276,7 @@ io.on("connection", (socket) => {
       adminSettings: { ownerEnabled: lobby.ownerAdminEnabled, allEnabled: lobby.adminForAll }
     });
     emitPlayerList(lobby);
+    emitWorldPlayers(lobby);
     socket.emit("world:snapshot", lobby.worldSnapshot || { npcs: [], traffic: [] });
     emitLobbyList();
     socket.to(lobby.id).emit("player:joined", publicPlayer(player));
@@ -363,6 +377,7 @@ io.on("connection", (socket) => {
     player.moving = Boolean(payload.moving);
     player.lastPositionUpdate = now();
 
+    emitWorldPlayers(lobby);
     socket.to(lobby.id).volatile.emit("player:moved", {
       id: player.id,
       position,
